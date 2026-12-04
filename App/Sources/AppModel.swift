@@ -11,7 +11,7 @@ enum SidebarItem: Hashable {
     case tag(String)
 }
 
-enum SettingsTab: Hashable { case general, ai, taxonomy }
+enum SettingsTab: Hashable { case general, ai, taxonomy, wechat }
 
 /// 界面状态 + 收藏入口。处理逻辑全在 ShicangCore.Processor（和命令行工具同一套）。
 @MainActor @Observable
@@ -24,6 +24,10 @@ final class AppModel {
     let hud = HUDController()
     let clipConfirm = ClipConfirmController()
     let aiDraft = AIDraft()
+    /// 微信机器人：在微信里发给它的聊天记录由这台 Mac 收下
+    let bot: ChatReceiver
+    let botLink = BotLink()
+    var botStatus = BotStatus()
 
     var articles: [ArticleSummary] = []
     var queue: [QueueEntry] = []
@@ -79,6 +83,14 @@ final class AppModel {
             provider = { AppModel.mergedSecrets(test: p, std: std) }
         }
         processor = Processor(paths: paths, device: device, secrets: provider)
+        if testRoot != nil {
+            // 测试模式不连微信：附件从本地文件读（地址写成 test-file:/路径），回执只记日志
+            bot = ChatReceiver(paths: paths, processor: processor,
+                               fetch: { m in (m.url?.hasPrefix("test-file:") == true) ? try? Data(contentsOf: URL(fileURLWithPath: String(m.url!.dropFirst(10)))) : nil },
+                               reply: { _, text, _ in AppLog.shared.say("微信回执（测试，不发送）| \(text.replacingOccurrences(of: "\n", with: " "))") })
+        } else {
+            bot = ChatReceiver(paths: paths, processor: processor)
+        }
         classifyEnabled = Prefs.load(paths).classifyEnabled
         AppLog.shared.configure(paths.logs)
         if testRoot != nil { AppLog.shared.say("测试模式：数据目录 \(paths.root.path)\(useAppKey ? "（借用正式密钥）" : "")") }
@@ -106,6 +118,8 @@ final class AppModel {
             AppLog.shared.say("监听目录 \(w.start() ? "已开始" : "失败")：\(dirs.map(\.lastPathComponent).joined(separator: ", "))")
             watcher = w
             AppLog.shared.say("处理器已启动：文件库 \(articles.count) 篇，收件箱 \(queue.count) 条")
+            await bot.setHandler { st in Task { @MainActor in AppModel.shared.botChanged(st) } }
+            await bot.start()
             // 解析规则升级（如公众号里被排成引用框的代码）：老文章用原始快照在本机重新解析一遍
             Task { await proc.reparseOutdated() }
         }
@@ -137,6 +151,44 @@ final class AppModel {
         case .reparsed(let id, let t, let note): AppLog.shared.say("重新解析 \(id) \(note) | \(t)")
         }
         scheduleReload()
+    }
+
+    private func botChanged(_ st: BotStatus) {
+        let old = botStatus
+        botStatus = st
+        if st.state != old.state {
+            switch st.state {
+            case .off: if old.state != .off { AppLog.shared.say("微信机器人：已断开") }
+            case .running: AppLog.shared.say("微信机器人：在接收")
+            case .expired: AppLog.shared.say("微信机器人：登录过期，要重新扫码")
+            case .failing(let why): AppLog.shared.say("微信机器人：连不上 | \(why)")
+            }
+        }
+        if st.lastSavedAt != old.lastSavedAt, let note = st.lastNote {
+            AppLog.shared.say("微信机器人：\(note.replacingOccurrences(of: "\n", with: " "))")
+            scheduleReload()
+        }
+    }
+
+    /// 阅读器里点了附件卡片：用默认程序打开文章文件夹里的那个文件（不许跳出文件夹）
+    func attachmentURL(page: URL, relative: String) -> URL? {
+        let comps = page.pathComponents.filter { $0 != "/" }
+        guard page.host == "article", let id = comps.first, Inbox.isHashName(id) else { return nil }
+        let parts = relative.split(separator: "/").map(String.init)
+        guard parts.first == "files", parts.count == 2, !parts.contains(".."), !parts.contains(".") else { return nil }
+        let folder = paths.folder(for: id).standardizedFileURL
+        let file = folder.appendingPathComponent(relative).standardizedFileURL
+        guard file.path.hasPrefix(folder.path + "/files/"), FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return file
+    }
+
+    func openAttachment(page: URL, relative: String) {
+        guard let f = attachmentURL(page: page, relative: relative) else {
+            hud.show(.rejected("附件不在了（可能还没从 iCloud 同步下来）"))
+            return
+        }
+        AppLog.shared.say("打开附件 \(f.pathExtension)")
+        NSWorkspace.shared.open(f)
     }
 
     func scheduleReload() {

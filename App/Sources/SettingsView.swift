@@ -12,6 +12,7 @@ struct SettingsView: View {
             GeneralSettings().tabItem { Label("通用", systemImage: "gearshape") }.tag(SettingsTab.general)
             AISettings().tabItem { Label("AI 分类", systemImage: "sparkles") }.tag(SettingsTab.ai)
             TaxonomySettings().tabItem { Label("分类与标签", systemImage: "folder") }.tag(SettingsTab.taxonomy)
+            WeChatSettings().tabItem { Label("微信", systemImage: "message") }.tag(SettingsTab.wechat)
         }
         .frame(width: 580)
         .scenePadding()

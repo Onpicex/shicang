@@ -21,6 +21,13 @@ public struct LibraryWriter: Sendable {
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stage) }
 
+        for (path, data) in ex.attachments {
+            let comps = path.split(separator: "/").map(String.init)
+            guard !comps.isEmpty, !comps.contains(".."), !comps.contains(".") else { continue }
+            let f = stage.appendingPathComponent(path)
+            try fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: f, options: .atomic)
+        }
         let failures = await ImageFetcher.fetchAll(&art, into: stage, referer: ex.imageReferer)
         try Self.writeFiles(art, to: stage)
         for (name, data) in ex.rawSnapshots {

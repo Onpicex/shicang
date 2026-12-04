@@ -108,18 +108,25 @@ public enum SecretStore {
 
     /// 先在同目录建 0600 临时文件写好，再 rename 覆盖：任何时刻都不存在权限更宽的副本
     public static func save(_ s: Secrets, _ paths: Paths) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: paths.local, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: paths.local.path)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try enc.encode(s)
-        let tmp = paths.local.appendingPathComponent(".secrets-\(UUID().uuidString).tmp")
+        try PrivateFile.write(try enc.encode(s), to: url(paths))
+    }
+}
+
+/// 只有本人能读的本机文件（密钥、机器人凭据）：目录 700、文件 600、原子写
+public enum PrivateFile {
+    public static func write(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let tmp = dir.appendingPathComponent(".private-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        let ok = data.withUnsafeBytes { buf in write(fd, buf.baseAddress, buf.count) == buf.count }
+        let ok = data.withUnsafeBytes { buf in Darwin.write(fd, buf.baseAddress, buf.count) == buf.count }
         fsync(fd); close(fd)
         guard ok else { unlink(tmp.path); throw CocoaError(.fileWriteUnknown) }
-        guard rename(tmp.path, url(paths).path) == 0 else { unlink(tmp.path); throw CocoaError(.fileWriteUnknown) }
+        guard rename(tmp.path, url.path) == 0 else { unlink(tmp.path); throw CocoaError(.fileWriteUnknown) }
     }
 }

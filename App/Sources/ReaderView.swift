@@ -56,6 +56,14 @@ struct ReaderView: NSViewRepresentable {
                 }
                 return .cancel
             }
+            // 附件卡片：链接里是文章文件夹里的相对路径
+            if u.scheme == ReaderHTML.fileScheme {
+                if action.navigationType == .linkActivated, let page = webView.url,
+                   let rel = String(u.absoluteString.dropFirst(ReaderHTML.fileScheme.count + 1)).removingPercentEncoding {
+                    AppModel.shared.openAttachment(page: page, relative: rel)
+                }
+                return .cancel
+            }
             if ["http", "https", "mailto"].contains(u.scheme?.lowercased() ?? ""), action.navigationType == .linkActivated {
                 NSWorkspace.shared.open(u)
             }

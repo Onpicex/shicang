@@ -204,7 +204,13 @@ public enum Markdown {
                 let hx = (b.inlines ?? []).map { x -> Inline in var y = x; y.bold = false; return y }
                 out += String(repeating: "#", count: b.level ?? 2) + " " + inlineMD(Markdown.mergeInlines(hx)).replacingOccurrences(of: "  \n", with: " ") + "\n\n"
             case .paragraph:
-                out += safeLines(inlineMD(b.inlines ?? [])) + "\n\n"
+                if let f = b.file, let path = f.file {
+                    // 附件：链到文章文件夹里的文件（路径里的空格、括号要转义）
+                    let link = path.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))) ?? path
+                    out += "[📎 \(escape(f.name))](\(link))\n\n"
+                } else {
+                    out += safeLines(inlineMD(b.inlines ?? [])) + "\n\n"
+                }
             case .quote:
                 out += inlineMD(b.inlines ?? []).components(separatedBy: "  \n").map { "> " + escapeLineStart($0) }.joined(separator: "\n") + "\n\n"
             case .listItem:

@@ -47,6 +47,14 @@ public struct VideoRef: Codable, Sendable {
     public var durationSec: Double?
 }
 
+/// 存进文章文件夹的附件（聊天记录里的 PDF 等）
+public struct FileRef: Codable, Sendable {
+    public var name: String         // 原文件名
+    public var file: String?        // 本地相对路径 files/01-xxx.pdf（存下来才有）
+    public var size: Int?
+    public init(name: String, file: String? = nil, size: Int? = nil) { self.name = name; self.file = file; self.size = size }
+}
+
 /// 引用推 / 卡片 / 公众号内链
 public struct EmbedRef: Codable, Sendable {
     public var url: String
@@ -71,6 +79,10 @@ public struct Block: Codable, Sendable {
     public var image: ImageRef?
     public var video: VideoRef?
     public var embed: EmbedRef?
+    /// 段落的特殊用途（老版本不认识就当普通段落）：speaker＝聊天记录里「谁、什么时候」那一行
+    public var role: String?
+    /// 这个段落是一个附件（老版本只显示文件名）
+    public var file: FileRef?
 
     public init(type: Kind) { self.type = type }
 
@@ -176,4 +188,6 @@ public struct Extraction: Sendable {
     public var article: Article
     public var rawSnapshots: [(name: String, data: Data)]
     public var imageReferer: String?
+    /// 已经在手里的图片/附件（聊天记录）：原样写进文章文件夹，path 是相对路径 images/c01.jpg、files/01-x.pdf
+    public var attachments: [(path: String, data: Data)] = []
 }

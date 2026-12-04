@@ -354,6 +354,24 @@ public actor Processor {
         }
     }
 
+    /// 微信机器人收到的一段聊天记录（图片、附件已经在手里）：直接写进文件库，然后分类
+    public func saveChat(_ ex: Extraction) async -> EnqueueResult {
+        if let id = await index.lookup(key: ex.article.canonicalId) { return .exists(id: id, title: await index.title(id)) }
+        do {
+            switch try await writer.save(ex) {
+            case .saved(let art, _):
+                await index.add(art)
+                if let s = await index.summary(art.id) { emit(.saved(s, imageFailures: 0)) }
+                await classifier.enqueue([art.id])
+                return .clipped(id: art.id, title: art.title)
+            case .merged(let existing, let title):
+                return .exists(id: existing, title: title)
+            }
+        } catch {
+            return .rejected("保存失败：\(error.localizedDescription)")
+        }
+    }
+
     // MARK: 解析规则升级
 
     /// 解析器版本过旧的文章用收藏时存下的原始网页在本机重新解析（不联网）。App 启动后跑一次；返回改了几篇

@@ -17,7 +17,15 @@ public enum ReaderHTML {
                 let l = min(max((b.level ?? 2) + 1, 2), 6)     // 文章标题占 h1，正文标题从 h2 起
                 body += "<h\(l)>\(inline(b.inlines))</h\(l)>\n"
             case .paragraph:
-                body += "<p>\(inline(b.inlines))</p>\n"
+                if let f = b.file {
+                    body += fileCard(f)
+                } else if b.role == "speaker" {
+                    // 聊天记录里「谁、什么时候」那一行：名字加粗，时间变淡
+                    let xs = b.inlines ?? []
+                    body += "<p class=\"who\">\(inline(Array(xs.prefix(1))))<span class=\"when\">\(inline(Array(xs.dropFirst())))</span></p>\n"
+                } else {
+                    body += "<p>\(inline(b.inlines))</p>\n"
+                }
             case .quote:
                 body += "<blockquote><p>\(inline(b.inlines))</p></blockquote>\n"
             case .listItem:
@@ -58,7 +66,7 @@ public enum ReaderHTML {
         }
         closeLists(to: 0)
 
-        var meta: [String] = [sourceName(a.source)]
+        var meta: [String] = [a.extractor.hasPrefix("wechat-chat@") ? "微信聊天记录" : sourceName(a.source)]
         if let au = a.author, !au.isEmpty {          // 只显示 @账号；公众号的 gh_ 内部编号留在数据里不展示
             var s = esc(au)
             if let h = a.authorHandle, h.hasPrefix("@"), h != au { s += " <span class=\"dim\">\(esc(h))</span>" }
@@ -113,6 +121,19 @@ public enum ReaderHTML {
         if !s.isEmpty { h += "<p>\(esc(s))</p>\n" }
         if !points.isEmpty { h += "<ul>" + points.map { "<li>\(esc($0))</li>" }.joined() + "</ul>\n" }
         return h + "</section>\n"
+    }
+
+    /// 附件卡片：点了由 App 用默认程序打开文章文件夹里的那个文件
+    public static let fileScheme = "shicang-file"
+    static func fileCard(_ f: FileRef) -> String {
+        let ext = (f.name as NSString).pathExtension.uppercased()
+        var info = [ext.isEmpty ? "文件" : ext]
+        if let n = f.size { info.append(ChatRecord.sizeLabel(n)) }
+        guard let path = f.file else {
+            return "<div class=\"missing\">📎 \(esc(f.name)) · 文件没存下来</div>\n"
+        }
+        let href = fileScheme + ":" + (path.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+        return "<a class=\"embed file\" href=\"\(attr(href))\"><div class=\"etitle\">📎 \(esc(f.name))</div><div class=\"etext\">\(esc(info.joined(separator: " · "))) · 点击打开</div></a>\n"
     }
 
     static func figure(_ img: ImageRef) -> String {
@@ -219,6 +240,8 @@ public enum ReaderHTML {
     .video img { display: block; width: 100%; border-radius: 0; } .noposter { height: 180px; }
     .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.65); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 15px; }
     .embed { display: block; margin: 1em 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--fg); }
+    .who { margin: 1.3em 0 .2em; font-size: 14px; line-height: 1.5; } .who .when { color: var(--dim); font-size: 13px; }
+    .who + p, .who + figure, .who + .embed, .who + .missing { margin-top: 0; }
     .eauthor { font-weight: 600; font-size: 14px; } .etitle { font-weight: 600; } .etext { color: var(--dim); font-size: 15px; }
     .table { overflow-x: auto; margin: 0 0 1em; } table { border-collapse: collapse; font-size: 15px; }
     th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; } th { background: var(--card); }

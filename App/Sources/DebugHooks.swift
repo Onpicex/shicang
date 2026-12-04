@@ -18,7 +18,8 @@ import ShicangCore
 ///   shicang://debug/check-clipboard      重新探测剪贴板（同「切回窗口」）
 ///   shicang://debug/accept               点横幅上的「收藏」
 ///   shicang://debug/drop?file=<路径>     模拟把 .webloc/.url/.txt 文件拖进窗口
-///   shicang://debug/settings?tab=general|ai|taxonomy   打开设置窗口
+///   shicang://debug/settings?tab=general|ai|taxonomy|wechat   打开设置窗口
+///   shicang://debug/bot-feed?file=<JSON>&quiet=秒   灌入机器人消息  /  bot-link[?cancel=1] 开始/取消扫码  /  attachment?article=&rel=files/x 解析附件路径
 ///   shicang://debug/close-main           关掉主窗口
 ///   shicang://debug/pbset?text=&html=&srcurl=&webarchive=1&waurl=   改剪贴板（第一次先把原内容存进内存）  /  shicang://debug/pbrestore 写回原内容
 ///   shicang://debug/clip?text=&html=&url=   不经剪贴板直接走「链接 / 剪藏」分流
@@ -92,7 +93,23 @@ extension AppModel {
         case "/drop":
             if let f = q["file"] { Task { await captureDropped(URL(fileURLWithPath: f)) } }
         case "/settings":
-            openSettings(["ai": .ai, "taxonomy": .taxonomy][q["tab"] ?? ""] ?? .general)
+            openSettings(["ai": .ai, "taxonomy": .taxonomy, "wechat": .wechat][q["tab"] ?? ""] ?? .general)
+        case "/bot-feed":
+            // 灌几条「机器人收到的消息」（JSON 数组，字段同 BotMessage；附件地址写 test-file:/路径）
+            guard let f = q["file"], let d = try? Data(contentsOf: URL(fileURLWithPath: f)),
+                  let ms = try? Coders.decoder.decode([BotMessage].self, from: d) else { AppLog.shared.say("bot-feed：文件读不了"); return }
+            Task {
+                if let v = q["quiet"].flatMap(Double.init) { await bot.setQuiet(v) }
+                await bot.feed(ms)
+                AppLog.shared.say("bot-feed：灌入 \(ms.count) 条")
+            }
+        case "/bot-link":
+            if q["cancel"] == "1" { botLink.cancel() } else { botLink.start() }
+        case "/attachment":
+            // 只解析路径、不真的打开（测试时别把预览程序弹出来）
+            let page = URL(string: "shicang-reader://article/\(q["article"] ?? selectedArticle ?? "")/index.html")
+            let u = page.flatMap { attachmentURL(page: $0, relative: q["rel"] ?? "") }
+            AppLog.shared.say("attachment：\(q["rel"] ?? "") → \(u.map { "找到 \($0.lastPathComponent)" } ?? "拒绝")")
         case "/close-main":
             NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true || $0.title == "拾藏" }?.close()
         case "/pbset": debugSetPasteboard(q)
