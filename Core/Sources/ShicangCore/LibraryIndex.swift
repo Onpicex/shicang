@@ -298,13 +298,14 @@ public actor LibraryIndex {
     }
 
     public enum TaxonomyError: Error, CustomStringConvertible {
-        case emptyName, duplicate(String), protected, badTarget
+        case emptyName, duplicate(String), protected, badTarget, invalidPlan(String)
         public var description: String {
             switch self {
             case .emptyName: return "名称不能为空"
             case .duplicate(let n): return "已经有叫「\(n)」的分类了"
             case .protected: return "「其他」不能删除"
             case .badTarget: return "要并入的分类不存在"
+            case .invalidPlan(let m): return m
             }
         }
     }
@@ -373,6 +374,25 @@ public actor LibraryIndex {
         cats[i].mergedInto = target
         cats[i].updatedAt = Date()
         try saveCategories(cats)
+    }
+
+    /// 采用 AI 规划的新分类表（沿用的保留 id、新增的发新 id、去掉的停用并指向并入的分类）；纠正样例里的分类名跟着改
+    public func applyPlan(_ plan: TaxonomyPlan) throws {
+        _ = reloadTaxonomyIfNeeded()
+        if let why = plan.problem() { throw TaxonomyError.invalidPlan(why) }
+        let old = taxonomy.categories
+        let cats = TaxonomyPlanner.apply(plan, to: old)
+        try saveCategories(cats)
+        var fixes = taxonomy.corrections
+        var changed = false
+        for c in cats where c.isActive {
+            guard let before = old.first(where: { $0.id == c.id })?.name, before != c.name else { continue }
+            for j in fixes.indices {
+                if fixes[j].to == before { fixes[j].to = c.name; changed = true }
+                if fixes[j].from == before { fixes[j].from = c.name; changed = true }
+            }
+        }
+        if changed { try? saveCorrections(fixes) }
     }
 
     private func saveCategories(_ cats: [Category]) throws {

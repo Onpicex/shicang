@@ -86,7 +86,23 @@ extension AppModel {
             }
         case "/classify":
             if let v = q["enabled"] { setClassifyEnabled(v == "1") }
-        case "/reclassify-all": reclassifyAll()
+        case "/reclassify-all":
+            // ?ask=1 弹确认框；?ask=0 关掉确认框；不带参数＝直接开始
+            if q["ask"] == "1" { askReclassifyAll() } else if q["ask"] == "0" { confirmReclassifyAll = false } else { confirmReclassifyAll = false; reclassifyAll() }
+        case "/replan":
+            // ?start=1 开始；?name=N&to=新名 改第 N 项；?remove=N 删第 N 项；?apply=1 采用；?cancel=1 关掉
+            if q["start"] == "1" { startReplan() }
+            if let s = replan {
+                if let i = Int(q["name"] ?? ""), s.plan.items.indices.contains(i), let to = q["to"] { s.plan.items[i].name = to }
+                if let i = Int(q["remove"] ?? ""), s.plan.items.indices.contains(i) { s.plan.remove(s.plan.items[i].key) }
+                if q["apply"] == "1" { applyReplan(s) }
+            }
+            if q["cancel"] == "1" { cancelReplan() }
+        case "/translate":
+            // ?article=ID 翻译（&force=1 重翻）；&show=orig|zh 切换显示
+            guard let id = q["article"] ?? selectedArticle else { return }
+            if let v = q["show"] { if v == "orig" { showOriginal.insert(id) } else { showOriginal.remove(id) } }
+            else { translate(id, force: q["force"] == "1") }
         case "/hotkey": captureClipboard(via: "hotkey")
         case "/check-clipboard": checkClipboardOffer()
         case "/accept": acceptClipboardOffer()
@@ -174,9 +190,11 @@ extension AppModel {
             }
         }
         // cacheDisplay 拍不到玻璃材质里的内容（侧栏），所以再附一份界面元素清单（进程内无障碍树，不需要权限）
-        for w in NSApp.windows where w.isVisible && w.title == "拾藏" { var warm: [String] = []; Self.dumpAX(w, depth: 0, into: &warm) }
+        // 主窗口，加上挂在它上面的面板和确认框（它们没有标题）
+        func wanted(_ w: NSWindow) -> Bool { w.isVisible && (w.title == "拾藏" || w.sheetParent != nil || (w.title.isEmpty && w.frame.width > 200 && w.frame.height > 100)) }
+        for w in NSApp.windows where wanted(w) { var warm: [String] = []; Self.dumpAX(w, depth: 0, into: &warm) }
         try? await Task.sleep(for: .milliseconds(400))      // SwiftUI 的无障碍树第一次被问到时才建
-        for (i, w) in NSApp.windows.enumerated() where w.isVisible && w.title == "拾藏" {
+        for (i, w) in NSApp.windows.enumerated() where wanted(w) {
             var ax: [String] = []
             Self.dumpAX(w, depth: 0, into: &ax)
             try? ax.joined(separator: "\n").write(to: dir.appendingPathComponent("\(name)-w\(i)-ax.txt"), atomically: true, encoding: .utf8)
@@ -198,6 +216,33 @@ extension AppModel {
             lines.append("剪藏窗 无")
         }
         lines.append("AI 分类 enabled=\(classifyEnabled) platform=\(st.platform ?? "-") phase=\(st.phase) pending=\(st.pending) done=\(st.done) model=\(st.lastModel ?? "-") retry=\(st.retryAt.map { timeString($0) } ?? "-") msg=\(st.message ?? "-")")
+        if let s = replan {
+            lines.append("规划分类表 phase=\(s.phase) 模型=\(s.plan.model) 理由=\(s.plan.reason)")
+            for it in s.plan.items { lines.append("  [\(it.isNew ? "新增" : (it.renamed ? "改名自 \(it.oldName ?? "")" : "沿用"))] \(it.name)：\(it.note)") }
+            for r in s.plan.removals { lines.append("  [去掉] \(r.name) → \(s.plan.items.first { $0.key == r.into }?.name ?? "其他")") }
+        } else {
+            lines.append("规划分类表 无")
+        }
+        lines.append("确认框 全部重新分类=\(confirmReclassifyAll)；翻译中=\(translating.map { "\($0.key) \($0.value.done)/\($0.value.total)" }.joined(separator: ",")) 看原文=\(showOriginal.sorted().joined(separator: ",")) rev=\(translationRev) 提示=\(notice ?? "-")")
+        if let id = selectedArticle {
+            let i = Self.translationInfo(paths: paths, id: id)
+            lines.append("当前文章 \(id) 外文=\(i.canTranslate) 有译文=\(i.has)")
+        }
+        // 菜单栏「分类」和窗口里的下拉按钮（侧栏拍不到，用它确认按钮在不在、在哪）
+        if let m = NSApp.mainMenu?.items.first(where: { $0.title == "分类" })?.submenu {
+            m.update()      // 菜单项的可用状态平时不刷新，打开菜单时才算
+            lines.append("菜单栏 分类：" + m.items.map { $0.isSeparatorItem ? "—" : "\($0.title)\($0.isEnabled ? "" : "(灰)")" }.joined(separator: " | "))
+        }
+        for w in NSApp.windows where w.isVisible && w.title == "拾藏" {
+            func walk(_ v: NSView) {
+                if let b = v as? NSPopUpButton {
+                    let f = b.convert(b.bounds, to: nil)
+                    lines.append("下拉按钮 @\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) id=\(b.accessibilityIdentifier()) 项=\(b.itemTitles.filter { !$0.isEmpty }.joined(separator: "|"))")
+                }
+                v.subviews.forEach(walk)
+            }
+            if let v = w.contentView?.superview ?? w.contentView { walk(v) }
+        }
         lines.append("搜索「\(search)」hits=\(searchHits.map { "\($0.count)" } ?? "nil") 列表=\(filteredArticles.count) 篇")
         for a in filteredArticles.prefix(30) {
             lines.append("  \(selection.contains(a.id) ? "▶" : " ")\(a.isRead ? " " : "●")\(a.isStarred ? "★" : " ") [\(categoryName(a.categoryId) ?? "未分类")\(a.needsReview ? "·待确认" : "")] {\(sourceName(a.source))\(a.highlights.map { " 摘录\($0.count)" } ?? "") 图\(a.imagesSaved)/\(a.images)} \(a.id) \(a.title.prefix(40)) #\(a.tags.joined(separator: " #"))\(snippet(a.id).map { "  ⟨\($0.prefix(60))⟩" } ?? "")")

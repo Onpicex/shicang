@@ -3,7 +3,9 @@ import Foundation
 /// 阅读视图：文章 → 一页 HTML。图片用相对路径 images/xx（由 App 的 shicang-reader:// 处理器从文章目录读），
 /// CSP 禁止一切外部加载：阅读时不连任何网站（不泄露阅读行为、不被追踪）。
 public enum ReaderHTML {
-    public static func render(_ a: Article, ai: AIResult? = nil, highlights: [Highlight] = []) -> String {
+    /// translation：给了就整篇显示中文译文（标题和正文换掉，图片、代码、来源不变）
+    public static func render(_ original: Article, ai: AIResult? = nil, highlights: [Highlight] = [], translation: Translation? = nil) -> String {
+        let a = translation.map { TranslationStore.apply($0, to: original) } ?? original
         var body = ""
         var listStack: [Bool] = []          // 打开着的列表：ordered?
         func closeLists(to depth: Int) {
@@ -78,6 +80,7 @@ public enum ReaderHTML {
         \(a.titleRepeatsInBody ? "" : "<h1>\(esc(a.title))</h1>")
         <div class="meta">\(meta.joined(separator: " · "))</div>
         <div class="meta">\(origin(a))收藏于 \(dateString(a.capturedAt))\(a.missingImages > 0 ? " · <span class=\"warn\">\(a.missingImages) 张图未下载</span>" : "")</div>
+        \(translation.map(translationNote) ?? "")
         </header>
         """
         return """
@@ -91,6 +94,12 @@ public enum ReaderHTML {
         \(header)
         \(ai.map(aiCard) ?? "")\(highlightsCard(highlights))\(a.heroCover.map(figure) ?? "")\(body)</article></body></html>
         """
+    }
+
+    static func translationNote(_ t: Translation) -> String {
+        var s = "AI 翻译 · \(esc(t.model)) · \(dateString(t.at))"
+        if let n = t.untranslated, n > 0 { s += " · <span class=\"warn\">\(n) 段没译出来，保留了原文</span>" }
+        return "<div class=\"meta tr\">\(s)</div>"
     }
 
     /// 「原文 ↗」：剪藏没有来源页时不显示；有来源页时显示「来自 域名 ↗」

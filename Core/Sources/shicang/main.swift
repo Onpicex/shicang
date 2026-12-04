@@ -9,6 +9,8 @@ import ShicangCore
 //   shicang xweb|wxweb|plain [--md] <链接>       只跑某个兜底通道（X 网页 / 公众号 WKWebView / 通用网页不跑 JS）
 //   shicang render <article.json> [-o out.html]  阅读视图 HTML
 //   shicang classify --root DIR [--use-app-key] [--model M] [--force] [id...]   AI 分类（不给 id＝所有还没分类的）
+//   shicang translate --root DIR [--use-app-key] [--force] <id>...   把文章译成中文，译文存进文章文件夹（translation.json）
+//   shicang replan --root DIR [--use-app-key] [--apply]   让 AI 按库里的文章重新规划分类表（--apply 才写入）
 //   shicang search --root DIR <关键词...>        全文搜索
 //   shicang list --root DIR                      列出文件库（分类/标签/摘要）
 //   shicang reparse --root DIR                   解析规则升级后，用原始快照在本机重新解析老文章（公众号）
@@ -257,6 +259,56 @@ func runClassify() async {
     out.say("完成 \(ok)/\(ids.count)")
 }
 
+func cliClient(timeout: TimeInterval) -> AIClient? {
+    guard let s = cliSecrets(), let c = AIClient(secrets: s, timeout: timeout) else { print("AI 设置不完整（加 --use-app-key 或 --provider 等参数）"); return nil }
+    return c
+}
+
+func runTranslate() async {
+    let paths = testPaths()
+    let out = Printer()
+    guard let client = cliClient(timeout: 180) else { return }
+    for id in positional() {
+        let dir = paths.folder(for: id)
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent("article.json")),
+              let art = try? Coders.decoder.decode(Article.self, from: d) else { out.say("❌ \(id) 读不了 article.json"); continue }
+        if !args.contains("--force"), TranslationStore.load(dir: dir, for: art) != nil { out.say("已有译文，跳过：\(art.title.prefix(40))"); continue }
+        out.say("翻译：\(art.title.prefix(50))（\(art.stats.chars) 字，需要翻译：\(Translator.needsTranslation(art) ? "是" : "否")）")
+        do {
+            let t = try await Translator.translate(art, client: client) { done, total in out.say("  \(done)/\(total) 批") }
+            try TranslationStore.write(t, dir: dir)
+            out.say("✅ \(t.title) | \(t.model) | 没译出来 \(t.untranslated ?? 0) 段")
+        } catch {
+            out.say("❌ \(error)")
+        }
+    }
+}
+
+func runReplan() async {
+    let p = makeProcessor()
+    let out = Printer()
+    await p.index.refresh()
+    let all = await p.index.all
+    let tax = await p.index.taxonomy
+    guard let client = cliClient(timeout: 180) else { return }
+    out.say("规划分类表：\(all.count) 篇；现在 \(tax.active.map(\.name).joined(separator: "、"))")
+    do {
+        let plan = try await TaxonomyPlanner.propose(articles: all, taxonomy: tax, client: client)
+        out.say("方案（\(plan.model)）：\(plan.reason)")
+        for it in plan.items {
+            let mark = it.isNew ? "新增" : (it.renamed ? "改名自「\(it.oldName ?? "")」" : "不变")
+            print("  [\(mark)] \(it.name)：\(it.note)")
+        }
+        for r in plan.removals { print("  [去掉] \(r.name) → 并入 \(plan.items.first { $0.key == r.into }?.name ?? "其他")") }
+        if args.contains("--apply") {
+            try await p.index.applyPlan(plan)
+            out.say("已写入分类表")
+        }
+    } catch {
+        out.say("❌ \(error)")
+    }
+}
+
 func runClip() async {
     let p = makeProcessor()
     try? testPaths().ensure()
@@ -338,6 +390,8 @@ Task { @MainActor in
     case "render": runRender()
     case "xprobe": await runXProbe()
     case "classify": await runClassify()
+    case "translate": await runTranslate()
+    case "replan": await runReplan()
     case "search": await runSearch()
     case "list": await runList()
     case "clip": await runClip()

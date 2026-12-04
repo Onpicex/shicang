@@ -25,6 +25,9 @@ struct ShicangApp: App {
                 Button("从剪贴板收藏") { model.captureClipboard(via: "menu") }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
             }
+            CommandMenu("分类") {
+                ReclassifyMenuItems().environment(model)
+            }
         }
 
         Settings {

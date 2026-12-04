@@ -49,6 +49,18 @@ final class AppModel {
     var classifyStatus = ClassifyStatus()
     var classifyEnabled = true
     var settingsTab: SettingsTab = .general
+    /// 主窗口里「全部重新分类…」的确认框
+    var confirmReclassifyAll = false
+    /// 正在进行的「让 AI 重新规划分类表」（主窗口上的面板）
+    var replan: ReplanSession?
+    /// 正在翻译的文章 → 进度
+    var translating: [String: TranslateProgress] = [:]
+    /// 要告诉用户的一句话（翻译没成功、现在不能重新分类…），主窗口弹出来
+    var notice: String?
+    /// 有译文但这次想看原文的文章（只记在内存里）
+    var showOriginal = Set<String>()
+    /// 译文文件有变化时加一，阅读器据此重新加载
+    var translationRev = 0
     /// 在当前侧栏视图里刚改过的文章：即使不再符合筛选（标了已读、改了分类）也先留在列表里，换视图再消失
     var sticky = Set<String>()
 

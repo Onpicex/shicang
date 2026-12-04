@@ -38,6 +38,18 @@ struct MainView: View {
             }
         }
         .navigationTitle("拾藏")
+        .sheet(item: $model.replan) { s in ReplanSheet(session: s).environment(model) }
+        .confirmationDialog("把 \(model.articles.count) 篇全部重新分类？", isPresented: $model.confirmReclassifyAll) {
+            Button("全部重新分类") { model.reclassifyAll() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("按现在的分类表重新跑一遍 AI（每篇几秒到十几秒，视平台和模型而定）。手动改过的分类和标签保留不变。想连分类表一起调整，用「让 AI 重新规划分类表」。")
+        }
+        .alert("拾藏", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("好") { model.notice = nil }
+        } message: {
+            Text(model.notice ?? "")
+        }
         .searchable(text: $model.search, placement: .toolbar, prompt: "搜索标题、正文、摘要、标签")
         .task(id: model.search) {
             // 输入停顿 150ms 再搜；新输入会取消这次（防抖）
@@ -84,13 +96,22 @@ private struct SidebarView: View {
                 row("处理中", "arrow.triangle.2.circlepath", .processing, model.processing.count)
                 row("失败", "exclamationmark.triangle", .failed, model.failed.count)
             }
-            Section("分类") {
+            Section {
                 ForEach(model.taxonomy.active) { c in
                     row(c.name, categoryIcon(c.id), .category(c.id), model.count(.category(c.id)))
-                        .contextMenu { Button("管理分类…") { model.openSettings(.taxonomy) } }
+                        .contextMenu { ReclassifyMenuItems() }
                 }
                 let unc = model.count(.uncategorized)
                 if unc > 0 || model.sidebar == .uncategorized { row("未分类", "tray", .uncategorized, unc) }
+            } header: {
+                HStack(spacing: 4) {
+                    Text("分类")
+                    Spacer()
+                    Menu { ReclassifyMenuItems() } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("重新分类、让 AI 重新规划分类表")
+                        .accessibilityIdentifier("reclassify-menu")
+                }
             }
             if !model.sourcesPresent.isEmpty {
                 Section("来源") {
@@ -442,6 +463,8 @@ private struct ListHeader: View {
                 Button(model.selection.count > 1 ? "取消选择（Esc）" : "取消选择") { model.selection = [] }.disabled(model.selection.isEmpty)
                 Divider()
                 Button("全部标为已读") { model.markAllRead(ids) }.disabled(count == 0)
+                Divider()
+                ReclassifyMenuItems()
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("更多")
@@ -727,13 +750,20 @@ private struct ReaderPane: View {
     @Environment(AppModel.self) private var model
     let summary: ArticleSummary
     @State private var confirmTrash = false
+    @State private var tinfo = TranslationInfo()
 
     var body: some View {
         VStack(spacing: 0) {
             ArticleInfoBar(summary: summary)
             Divider()
-            ReaderView(summary: summary, paths: model.paths)
+            ReaderView(summary: summary, paths: model.paths, original: model.showOriginal.contains(summary.id), rev: model.translationRev)
                 .id(summary.id)
+        }
+        .task(id: "\(summary.id)|\(summary.chars)|\(summary.extractor ?? "")|\(model.translationRev)") {
+            // 这篇是不是外文、有没有译文（读文件，放后台）
+            let paths = model.paths, id = summary.id
+            let info = await Task.detached { AppModel.translationInfo(paths: paths, id: id) }.value
+            if !Task.isCancelled { tinfo = info }
         }
         .task(id: summary.id) {
             // 停留 1.5 秒算读过（快速翻过去的不算）
@@ -742,6 +772,7 @@ private struct ReaderPane: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                TranslateToolbarButton(summary: summary, info: tinfo)
                 Button { model.toggleStar(summary) } label: {
                     Label(summary.isStarred ? "取消星标" : "星标", systemImage: summary.isStarred ? "star.fill" : "star")
                 }

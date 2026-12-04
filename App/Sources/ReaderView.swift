@@ -8,10 +8,14 @@ import ShicangCore
 struct ReaderView: NSViewRepresentable {
     let summary: ArticleSummary
     let paths: Paths
+    /// 有译文时也显示原文
+    var original = false
+    /// 译文有变化（刚译好、重新翻译）时变，触发重新加载
+    var rev = 0
 
     /// 文章更新（补到图、合并别名、AI 摘要写好、解析规则升级后重新解析）后重新加载
     private var loadKey: String {
-        "\(summary.id)|\(summary.imagesSaved)|\(summary.title)|\(summary.aliases.count)|\(summary.ai?.at.timeIntervalSince1970 ?? 0)|\(summary.highlights?.count ?? 0)|\(summary.extractor ?? "")|\(summary.chars)"
+        "\(summary.id)|\(summary.imagesSaved)|\(summary.title)|\(summary.aliases.count)|\(summary.ai?.at.timeIntervalSince1970 ?? 0)|\(summary.highlights?.count ?? 0)|\(summary.extractor ?? "")|\(summary.chars)|\(original)|\(rev)"
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(paths: paths) }
@@ -35,7 +39,8 @@ struct ReaderView: NSViewRepresentable {
 
     private func load(_ wv: WKWebView, _ c: Coordinator) {
         c.loadedKey = loadKey
-        guard let url = URL(string: "shicang-reader://article/\(summary.id)/index.html") else { return }
+        // 有译文默认显示译文；?orig=1＝这次看原文
+        guard let url = URL(string: "shicang-reader://article/\(summary.id)/index.html\(original ? "?orig=1" : "")") else { return }
         wv.load(URLRequest(url: url))
     }
 
@@ -114,7 +119,8 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         if rest == "index.html" {
             guard let d = try? Data(contentsOf: folder.appendingPathComponent("article.json")),
                   let art = try? Coders.decoder.decode(Article.self, from: d) else { return nil }
-            return (Data(ReaderHTML.render(art, ai: AIStore.load(dir: folder), highlights: HighlightStore.load(dir: folder, resolve: false)).utf8), "text/html")
+            let tr = url.query?.contains("orig=1") == true ? nil : TranslationStore.load(dir: folder, for: art)
+            return (Data(ReaderHTML.render(art, ai: AIStore.load(dir: folder), highlights: HighlightStore.load(dir: folder, resolve: false), translation: tr).utf8), "text/html")
         }
         let file = folder.appendingPathComponent(rest).standardizedFileURL
         guard file.path.hasPrefix(folder.path + "/"), let d = try? Data(contentsOf: file) else { return nil }
