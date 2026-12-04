@@ -247,6 +247,51 @@ import Testing
 
     // MARK: 收消息 → 入库
 
+    /// 机器人顶替手机快捷指令：连着发几个链接各抓各的，抓完（或失败）回结果；夹在里面的普通文字照常存
+    @Test func receiverHandlesLinks() async throws {
+        let (p, base) = try tempPaths()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let proc = Processor(paths: p, device: DeviceInfo(id: "aaaa", name: "测试 Mac"))
+        await proc.setPaused(true)
+        try await proc.start()
+        let box = Box()
+        let rx = ChatReceiver(paths: p, processor: proc, fetch: { _ in nil }, reply: { _, text, ctx in box.add("\(ctx ?? "-")|\(text)") })
+        await rx.setQuiet(0.1)
+        await rx.setLinkWait(first: 5, total: 10)
+        try await rx.connect(BotCredential(token: "t", botId: "b", baseURL: "https://invalid.weixin.qq.com", userId: "u", connectedAt: Date()))
+        await rx.feed([
+            BotMessage(id: "1", clientId: "x_1_1700000536", contextToken: "c1", kind: .text, text: "https://example.com/post/1"),
+            BotMessage(id: "2", clientId: "x_2_1700000536", contextToken: "c2", kind: .text, text: "看看这个 https://example.com/post/2"),
+            BotMessage(id: "3", clientId: "x_3_1700000536", contextToken: "c3", kind: .text, text: "顺手记一句：下周一交稿"),
+            BotMessage(id: "4", clientId: "x_4_1700000536", contextToken: "c4", kind: .text, text: "小红书的 https://www.xiaohongshu.com/explore/abc"),
+        ])
+        try await waitFor(box, count: 2)
+        // 两个链接进了收件箱（还没抓，所以暂时没回话）；普通文字存成剪藏；不支持的站点当场说明
+        #expect(Set(box.all) == ["c4|没存上：暂不支持小红书", "c4|已存到拾藏：「顺手记一句：下周一交稿」"])
+        let q = await proc.queue()
+        #expect(Set(q.map(\.item.url)) == ["https://example.com/post/1", "https://example.com/post/2"])
+        #expect(q.allSatisfy { $0.item.via == "wechat-bot" })
+        #expect(await proc.index.all.count == 1)
+
+        // 结局：还在排队 / 失败（带不带自动重试）/ 存好了
+        var item = try #require(q.first { $0.item.url.hasSuffix("/1") }?.item)
+        guard case .pending = await proc.outcome(of: item) else { Issue.record("应该还在排队"); return }
+        item.status = .failed; item.lastError = "HTTP 404"; item.nextRetryAt = nil
+        try Inbox(paths: p, device: DeviceInfo(id: "aaaa", name: "测试 Mac")).write(item)
+        try await waitFor(box, count: 3)
+        #expect(box.all[2] == "c1|没抓到：HTTP 404\n可以在 Mac 上的拾藏里点重试")
+        guard case .failed("HTTP 404", willRetry: false) = await proc.outcome(of: item) else { Issue.record("应该是失败"); return }
+        // 另一条：文件库里出现了这个键 → 回标题、字数和图片数
+        let other = try #require(q.first { $0.item.url.hasSuffix("/2") }?.item)
+        var art = ChatRecord.build([.init(id: "z", body: .text("正文一共十个字整整"))], capturedAt: Date())!.extraction.article
+        art.id = other.id; art.canonicalId = other.key; art.title = "第二篇的标题"; art.source = .web
+        _ = try await LibraryWriter(paths: p).save(Extraction(article: art, rawSnapshots: [], imageReferer: nil))
+        await proc.index.add(art)
+        try await waitFor(box, count: 4)
+        #expect(box.all[3] == "c2|已存好：「第二篇的标题」\n9 字")
+        await rx.disconnect()
+    }
+
     final class Box: @unchecked Sendable {
         let lock = NSLock()
         var replies: [String] = []
@@ -298,9 +343,11 @@ import Testing
         await rx.feed([BotMessage(id: "9", contextToken: "c9", kind: .text, text: "随手记：周五之前把报告改完")])
         try await waitFor(box, count: 2)
         #expect(box.all[1].hasPrefix("c9|已存到拾藏：「随手记"))
+        // 处理器停着：链接进了收件箱但没人抓 → 过一会儿先回一句「还在抓」
+        await rx.setLinkWait(first: 0.1, total: 0.3)
         await rx.feed([BotMessage(id: "10", contextToken: "c10", kind: .text, text: "https://example.com/post/1")])
         try await waitFor(box, count: 3)
-        #expect(box.all[2] == "c10|已收到链接，正在抓原文")
+        #expect(box.all[2] == "c10|已收到链接，还在抓原文，存好再告诉你")
         #expect(await proc.queue().count == 1)
         // 只有视频：说明存不了
         await rx.feed([BotMessage(id: "11", contextToken: "c11", kind: .other)])

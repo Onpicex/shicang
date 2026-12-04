@@ -124,6 +124,24 @@ public actor Processor {
         return .queued(item)
     }
 
+    /// 收件箱里一条的结局（微信机器人等它抓完好回话）
+    public enum Outcome: Sendable {
+        case saved(ArticleSummary?)                    // 存好了（合并进别的条目时拿不到摘要）
+        case failed(String, willRetry: Bool)
+        case pending
+    }
+
+    public func outcome(of item: InboxItem) async -> Outcome {
+        if let id = await index.lookup(key: item.key) { return .saved(await index.summary(id)) }
+        guard let cur = inbox.read(item.id) else {
+            // 条目没了但按原来的键找不到：存成了别的键（公众号短链存好后用文章编号当键）
+            let hit = await index.all.first { $0.capturedAt == item.capturedAt && $0.source == item.source }
+            return .saved(hit)
+        }
+        if cur.status == .failed { return .failed(cur.lastError ?? "抓取失败", willRetry: cur.nextRetryAt != nil) }
+        return .pending
+    }
+
     public func retry(_ id: String) {
         guard var item = inbox.read(id) else { return }
         item.status = .pending; item.nextRetryAt = nil; item.owner = inbox.device.id     // 在这台上点的重试，就由这台处理

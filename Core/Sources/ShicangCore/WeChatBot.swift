@@ -431,25 +431,32 @@ public actor ChatReceiver {
         guard gen == generation else { return }
         inFlight = []
         persistPending()
-        status.lastSavedAt = Date()
-        status.lastNote = note
-        emit()
-        if let c = cred { await reply(c, note, batch.compactMap(\.contextToken).last) }
+        if let note { await report(note, batch.compactMap(\.contextToken).last) }
         if !pending.isEmpty { scheduleFlush() }          // 存的时候又来了新的
     }
 
-    /// 一批消息 → 存进文件库；返回回给微信的那句话
-    private func save(_ batch: [BotMessage]) async -> String {
-        // 单独一段不是聊天记录的文字：是链接就抓原文，否则当一段文字剪藏（和手机快捷指令一样）
+    /// 记下结果，并在微信里回一句
+    private func report(_ note: String, _ context: String?) async {
+        status.lastSavedAt = Date()
+        status.lastNote = note
+        emit()
+        if let c = cred { await reply(c, note, context) }
+    }
+
+    /// 单独发来的一条文字（不是聊天记录格式）里有链接：当作「收藏这个链接」，和手机快捷指令一样
+    static func isLink(_ m: BotMessage) -> Bool {
+        guard m.kind == .text, let t = m.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return false }
+        return ChatRecord.parse(t) == nil && Clip.looksLikeLink(t)
+    }
+
+    /// 一批消息 → 存进文件库；返回回给微信的那句话（只有链接时没有：每个链接抓完各回各的）
+    private func save(_ batch: [BotMessage]) async -> String? {
+        // 链接一个一个抓原文（连着发几个也是各存各的），其余的才算一段内容
+        for m in batch where Self.isLink(m) { await saveLink(m) }
+        let batch = batch.filter { !Self.isLink($0) }
+        guard !batch.isEmpty else { return nil }
+        // 单独一段普通文字：存成剪藏
         if batch.count == 1, batch[0].kind == .text, let t = batch[0].text?.trimmingCharacters(in: .whitespacesAndNewlines), ChatRecord.parse(t) == nil {
-            if Clip.looksLikeLink(t) {
-                switch await processor.enqueue(t, via: "wechat-bot") {
-                case .queued, .alreadyQueued: return "已收到链接，正在抓原文"
-                case .exists(_, let title), .highlightAdded(_, let title): return "这篇已经存过了：「\(title)」"
-                case .clipped(_, let title): return "已存到拾藏：「\(title)」"
-                case .rejected(let why): return "没存上：\(why)"
-                }
-            }
             guard t.count >= 2 else { return "没存上：内容太短" }
             return Self.note(await processor.saveClip(ClipInput(text: t), via: "wechat-bot"), detail: "")
         }
@@ -476,6 +483,55 @@ public actor ChatReceiver {
         var detail = parts.joined(separator: "、")
         if built.missing > 0 { detail += "（有 \(built.missing) 个图片或文件没取到）" }
         return Self.note(await processor.saveChat(built.extraction), detail: detail)
+    }
+
+    // MARK: 链接：进收件箱抓原文，抓完再回结果
+
+    /// 多久没抓完先回一句「还在抓」、最多等多久（测试里调小）
+    public private(set) var linkWait: (first: Double, total: Double) = (30, 150)
+    public func setLinkWait(first: Double, total: Double) { linkWait = (first, total) }
+
+    private func saveLink(_ m: BotMessage) async {
+        let text = m.text ?? ""
+        switch await processor.enqueue(text, via: "wechat-bot") {
+        case .queued(let item), .alreadyQueued(let item):
+            let gen = generation, ctx = m.contextToken
+            Task { await self.watch(item, ctx, gen) }
+        case .exists(_, let title): await report("这篇已经存过了：「\(title)」", m.contextToken)
+        case .highlightAdded(_, let title): await report("这篇已经存过了，这次带的文字记进了「我的摘录」：「\(title)」", m.contextToken)
+        case .clipped(_, let title): await report("已存到拾藏：「\(title)」", m.contextToken)
+        case .rejected(let why): await report("没存上：\(why)", m.contextToken)
+        }
+    }
+
+    /// 等这个链接抓完，回标题和图片数；失败回原因
+    private func watch(_ item: InboxItem, _ context: String?, _ gen: Int) async {
+        let start = Date()
+        var told = false
+        while gen == generation {
+            switch await processor.outcome(of: item) {
+            case .saved(let s):
+                var line = "已存好"
+                if let s {
+                    line += "：「\(s.title)」\n\(s.chars) 字"
+                    if s.images > 0 { line += s.imagesSaved == s.images ? "、\(s.images) 张图" : "、图 \(s.imagesSaved)/\(s.images)（缺的稍后自动补）" }
+                }
+                await report(line, context)
+                return
+            case .failed(let why, let willRetry):
+                await report("没抓到：\(why)\n\(willRetry ? "Mac 上会自动重试" : "可以在 Mac 上的拾藏里点重试")", context)
+                return
+            case .pending:
+                break
+            }
+            let waited = Date().timeIntervalSince(start)
+            if waited >= linkWait.total { return }
+            if !told, waited >= linkWait.first {
+                told = true
+                await report("已收到链接，还在抓原文，存好再告诉你", context)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(min(0.5, max(0.02, linkWait.first / 4)) * 1_000_000_000))
+        }
     }
 
     static func note(_ r: EnqueueResult, detail: String) -> String {
